@@ -1,0 +1,237 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<title>Smooth Physics Sandbox</title>
+<style>
+  body { margin:0; overflow:hidden; background:#050505; color: white; font-family: sans-serif; }
+  #ui { position:fixed; top:10px; left:10px; background:rgba(0,0,0,0.9); padding:15px; border-radius:10px; pointer-events:none; font-size:12px; border: 1px solid #444; z-index: 10; }
+  b { color: #00d2ff; }
+  .colors { position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%); display: flex; gap: 8px; background: rgba(255,255,255,0.1); padding: 8px; border-radius: 50px; pointer-events: all; }
+  .color-btn { width: 20px; height: 20px; border-radius: 50%; border: 1px solid #fff; cursor: pointer; }
+</style>
+</head>
+<body>
+
+<div id="ui">
+  <div id="status" style="color:#fffa65; font-weight:bold;">Инструмент: РУКА (0)</div>
+  <div id="grav-info" style="color:#2ed573">Гравитация: ПАДАТЬ</div>
+  <hr>
+  0 — Рука | 1,2,3 — Фигуры<br>
+  <b>4 — РИСОВАТЬ ТРУБЫ/ЛИНИИ</b><br>
+  5 — Выделение | 6 — Заливка<br>
+  7 — Резиновый ШАР | 8 — Дырочка<br>
+  <br>
+  <b>W (Ц) — Текучая вода из мышки</b><br>
+  S (Ы) — Заморозить в руке<br>
+  Space — Пробел (физика/цвет выделенного)<br>
+  G (П) — Уронить выделенное<br>
+  ПКМ — Стереть | R — Очистить
+</div>
+
+<div class="colors">
+  <div class="color-btn" style="background: #ffffff" onclick="currentColor='#ffffff'"></div>
+  <div class="color-btn" style="background: #ff4757" onclick="currentColor='#ff4757'"></div>
+  <div class="color-btn" style="background: #2ed573" onclick="currentColor='#2ed573'"></div>
+  <div class="color-btn" style="background: #1e90ff" onclick="currentColor='#1e90ff'"></div>
+  <div class="color-btn" style="background: #ffa500" onclick="currentColor='#ffa500'"></div>
+</div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/matter-js/0.20.0/matter.min.js"></script>
+<script>
+const { Engine, Render, Runner, World, Bodies, Composite, Constraint, Mouse, MouseConstraint, Query, Events, Body } = Matter;
+
+const engine = Engine.create();
+const render = Render.create({
+  element: document.body,
+  engine,
+  options: { width: innerWidth, height: innerHeight, wireframes: false, background: '#050505' }
+});
+
+Render.run(render);
+Runner.run(Runner.create(), engine);
+
+const mouse = Mouse.create(render.canvas);
+const mouseConstraint = MouseConstraint.create(engine, {
+  mouse: mouse,
+  constraint: { stiffness: 0.2, render: { visible: false } }
+});
+World.add(engine.world, mouseConstraint);
+
+let tool = '0';
+let currentColor = '#ffffff';
+let isStaticMode = false;
+let selectionStart = null;
+let selectionRect = { x1:0, y1:0, x2:0, y2:0 };
+let selectedBodies = [];
+let lastDrawPoint = null;
+
+const ground = Bodies.rectangle(innerWidth/2, innerHeight+30, innerWidth, 60, { isStatic:true, render:{fillStyle:'#222'} });
+World.add(engine.world, ground);
+
+/* ================= CONTROLS ================= */
+addEventListener('keydown', e => {
+  const key = e.key.toLowerCase();
+  if ('012345678'.includes(key)) {
+    tool = key;
+    document.getElementById('status').innerText = `Инструмент: ${key}`;
+  }
+  
+  if (e.code === 'Space') {
+    isStaticMode = !isStaticMode;
+    selectedBodies.forEach(b => {
+      Body.setStatic(b, isStaticMode);
+      b.render.fillStyle = currentColor;
+      b.render.opacity = isStaticMode ? 0.4 : 1;
+    });
+    document.getElementById('grav-info').innerText = `Гравитация: ${isStaticMode ? 'ВИСЕТЬ' : 'ПАДАТЬ'}`;
+    document.getElementById('grav-info').style.color = isStaticMode ? '#ff4757' : '#2ed573';
+  }
+
+  if (key === 's' || key === 'ы') {
+    const b = mouseConstraint.body;
+    if (b && b !== ground) {
+      const state = !b.isStatic;
+      Body.setStatic(b, state);
+      b.render.opacity = state ? 0.4 : 1;
+    }
+  }
+
+  if (key === 'g' || key === 'п') {
+    selectedBodies.forEach(b => { Body.setStatic(b, false); b.render.opacity = 1; });
+    selectedBodies = [];
+  }
+
+  if (key === 'r' || key === 'к') {
+    World.clear(engine.world, true);
+    World.add(engine.world, [ground, mouseConstraint]);
+  }
+});
+
+// Плавная струя воды
+let waterInt;
+addEventListener('keydown', e => {
+  if ((e.key === 'w' || e.key === 'ц') && !waterInt) {
+    waterInt = setInterval(() => {
+      const p = Bodies.circle(mouse.position.x, mouse.position.y, 4, { 
+        friction: 0.02, 
+        restitution: 0, // Не прыгает
+        density: 0.02,  // Тяжелая
+        slop: 0.01,
+        render: { fillStyle: '#1e90ff' } 
+      });
+      World.add(engine.world, p);
+    }, 25);
+  }
+});
+addEventListener('keyup', e => { if (e.key === 'w' || e.key === 'ц') { clearInterval(waterInt); waterInt = null; } });
+
+/* ================= MOUSE EVENTS ================= */
+addEventListener('mousedown', e => {
+  if (e.button === 2) return;
+  const pos = { x: mouse.position.x, y: mouse.position.y };
+
+  if (tool === '1') spawnShape('box', pos);
+  if (tool === '2') spawnShape('circle', pos);
+  if (tool === '3') spawnShape('triangle', pos);
+  if (tool === '4') lastDrawPoint = pos;
+  if (tool === '5') { selectionStart = pos; selectedBodies = []; }
+  if (tool === '6') {
+    Query.point(engine.world.bodies, pos).forEach(b => { if(b !== ground) b.render.fillStyle = currentColor; });
+  }
+  if (tool === '7') spawnBalloon(pos.x, pos.y);
+  if (tool === '8') makeHole(pos);
+});
+
+addEventListener('mousemove', e => {
+  const pos = { x: mouse.position.x, y: mouse.position.y };
+  
+  if (e.buttons === 1) {
+    if (tool === '4' && lastDrawPoint) {
+      const dist = Math.hypot(pos.x - lastDrawPoint.x, pos.y - lastDrawPoint.y);
+      if (dist > 10) { // Трубы рисуются плотнее
+        const line = Bodies.rectangle((pos.x + lastDrawPoint.x)/2, (pos.y + lastDrawPoint.y)/2, dist+4, 12, {
+          isStatic: isStaticMode, angle: Math.atan2(pos.y - lastDrawPoint.y, pos.x - lastDrawPoint.x),
+          friction: 0.01,
+          render: { fillStyle: currentColor, opacity: isStaticMode ? 0.4 : 1 }
+        });
+        World.add(engine.world, line);
+        lastDrawPoint = pos;
+      }
+    }
+    if (tool === '5' && selectionStart) {
+      selectionRect = { x1: selectionStart.x, y1: selectionStart.y, x2: pos.x, y2: pos.y };
+    }
+  }
+
+  if (e.buttons === 2) {
+    Query.point(engine.world.bodies, pos).forEach(b => {
+      if (b !== ground) {
+        const comp = engine.world.composites.find(c => Composite.allBodies(c).includes(b));
+        World.remove(engine.world, comp || b);
+      }
+    });
+  }
+});
+
+addEventListener('mouseup', () => {
+  if (tool === '5' && selectionStart) {
+    const minX = Math.min(selectionRect.x1, selectionRect.x2), maxX = Math.max(selectionRect.x1, selectionRect.x2);
+    const minY = Math.min(selectionRect.y1, selectionRect.y2), maxY = Math.max(selectionRect.y1, selectionRect.y2);
+    selectedBodies = engine.world.bodies.filter(b => b !== ground && b.position.x > minX && b.position.x < maxX && b.position.y > minY && b.position.y < maxY);
+  }
+  selectionStart = null; lastDrawPoint = null;
+});
+
+/* ================= BUILDERS ================= */
+function spawnShape(type, pos) {
+  const cfg = { isStatic: isStaticMode, render: { fillStyle: currentColor, opacity: isStaticMode ? 0.4 : 1 } };
+  let b = type==='box' ? Bodies.rectangle(pos.x, pos.y, 40, 40, cfg) : 
+          type==='circle' ? Bodies.circle(pos.x, pos.y, 20, cfg) : Bodies.polygon(pos.x, pos.y, 3, 30, cfg);
+  World.add(engine.world, b);
+}
+
+function spawnBalloon(x, y) {
+  const segs = 40, rad = 70, ball = Composite.create(), pts = [];
+  for (let i=0; i<segs; i++) {
+    const a = (i/segs)*Math.PI*2;
+    const p = Bodies.rectangle(x+Math.cos(a)*rad, y+Math.sin(a)*rad, 15, 6, { 
+      angle: a+Math.PI/2, isStatic: isStaticMode, label: 'bp', friction: 0,
+      render: { fillStyle: currentColor }
+    });
+    pts.push(p); Composite.add(ball, p);
+  }
+  for (let i=0; i<segs; i++) {
+    Composite.add(ball, Constraint.create({ bodyA: pts[i], bodyB: pts[(i+1)%segs], stiffness: 0.8, length: 7, render: { visible: false } }));
+    if (i % 8 === 0) {
+        Composite.add(ball, Constraint.create({ bodyA: pts[i], bodyB: pts[(i + Math.floor(segs/2)) % segs], stiffness: 0.05, length: rad * 2, render: { visible: false } }));
+    }
+  }
+  World.add(engine.world, ball);
+}
+
+function makeHole(pos) {
+  Query.point(engine.world.bodies, pos).forEach(b => {
+    if (b.label === 'bp') {
+      const c = engine.world.composites.find(comp => Composite.allBodies(comp).includes(b));
+      if (c) {
+        c.constraints.filter(con => con.bodyA===b || con.bodyB===b).forEach(con => Composite.remove(c, con));
+        Composite.remove(c, b);
+      }
+    }
+  });
+}
+
+Events.on(render, 'afterRender', () => {
+  const ctx = render.context;
+  if (selectionStart) {
+    ctx.strokeStyle = '#00d2ff'; ctx.strokeRect(selectionRect.x1, selectionRect.y1, selectionRect.x2-selectionRect.x1, selectionRect.y2-selectionRect.y1);
+  }
+  selectedBodies.forEach(b => { ctx.fillStyle = '#00d2ff'; ctx.beginPath(); ctx.arc(b.position.x, b.position.y, 4, 0, 7); ctx.fill(); });
+});
+
+addEventListener('contextmenu', e => e.preventDefault());
+addEventListener('resize', () => { render.canvas.width = innerWidth; render.canvas.height = innerHeight; });
+</script>
+</body>
+</html>
